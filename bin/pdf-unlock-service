@@ -2,6 +2,8 @@
 # Finder service wrapper: collect Automator input and run pdf-unlock-finder.
 
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${PATH:-}"
+# Right-click has no terminal. Ask with a dialog instead of failing.
+export PDF_UNLOCK_PROMPT=gui
 
 LOG_DIR="${HOME}/Library/Logs"
 LOG_FILE="${LOG_DIR}/pdf-password-remover.log"
@@ -14,6 +16,7 @@ mkdir -p "$LOG_DIR"
   echo "args: $*"
   echo "pwd: $(pwd)"
   echo "user: $(whoami)"
+  echo "prompt: ${PDF_UNLOCK_PROMPT:-off}"
 
   items=()
   if [[ $# -gt 0 ]]; then

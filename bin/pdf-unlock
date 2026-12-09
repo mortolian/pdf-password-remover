@@ -21,10 +21,16 @@ Options:
   -o, --output DIR    Write unlocked PDFs to DIR (default: same folder as source)
   -n, --dry-run       Show what would be processed without changing files
   -q, --quiet         Only print errors and summary
+      --no-prompt     Never ask for a password (for scripts)
   -h, --help          Show this help
 
 Passwords are loaded from the macOS Keychain (service: ${KEYCHAIN_SERVICE}).
 Add passwords with: pdf-password add
+
+If none of the saved passwords unlock a file, you are asked to type it.
+In Terminal the question is on screen; from Finder it is a dialog.
+A password you enter is reused for the rest of that run, and you can save it
+to Keychain. This tool does not guess passwords. Use --no-prompt in scripts.
 
 Examples:
   ${SCRIPT_NAME} ~/Documents/invoices
@@ -56,6 +62,157 @@ get_password() {
   security find-generic-password -a "$account" -s "$KEYCHAIN_SERVICE" -w 2>/dev/null
 }
 
+remember_session() {
+  local password="$1"
+  local i
+  for ((i = 0; i < SESSION_COUNT; i++)); do
+    if [[ "${SESSION_PASSWORDS[$i]}" == "$password" ]]; then
+      return 0
+    fi
+  done
+  SESSION_PASSWORDS[$SESSION_COUNT]="$password"
+  SESSION_COUNT=$((SESSION_COUNT + 1))
+}
+
+already_offered() {
+  local password="$1"
+  local i
+  for ((i = 0; i < OFFERED_COUNT; i++)); do
+    if [[ "${OFFERED_PASSWORDS[$i]}" == "$password" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+mark_offered() {
+  local password="$1"
+  OFFERED_PASSWORDS[$OFFERED_COUNT]="$password"
+  OFFERED_COUNT=$((OFFERED_COUNT + 1))
+}
+
+valid_password_name() {
+  local name="$1"
+  [[ -n "$name" ]] || return 1
+  [[ "$name" != -* ]] || return 1
+  [[ "$name" != *$'\n'* ]] || return 1
+  return 0
+}
+
+save_password_name() {
+  local name="$1"
+  local password="$2"
+  if ! valid_password_name "$name"; then
+    log_err "  not saved: invalid password name"
+    return 1
+  fi
+  if keychain_update_trust "$name" "$password"; then
+    log_err "  saved password '${name}' in Keychain"
+  else
+    log_err "  could not save password '${name}' to Keychain"
+    return 1
+  fi
+}
+
+prompt_password_tty() {
+  local base="$1"
+  local attempt="$2"
+  local password
+  [[ -r /dev/tty ]] || return 2
+  if [[ "$attempt" -gt 1 ]]; then
+    printf '  Try again (%s/3) for %s (empty to skip): ' "$attempt" "$base" >/dev/tty
+  else
+    printf '  Password for %s (empty to skip): ' "$base" >/dev/tty
+  fi
+  IFS= read -rs password </dev/tty || return 1
+  printf '\n' >/dev/tty
+  [[ -n "$password" ]] || return 1
+  printf '%s' "$password"
+}
+
+prompt_password_gui() {
+  local base="$1"
+  local attempt="$2"
+  local password detail
+  detail="None of the saved passwords unlocked ${base}."
+  if [[ "$attempt" -gt 1 ]]; then
+    detail="That password did not unlock ${base}. Try again (${attempt}/3)."
+  fi
+  if ! password="$(osascript - "$detail" 2>/dev/null <<'APPLESCRIPT'
+on run argv
+  set detail to item 1 of argv
+  try
+    set dlg to display dialog detail & return & return & "Enter the password for this file:" with title "Unlock PDF" default answer "" with hidden answer buttons {"Skip", "Unlock"} default button "Unlock" cancel button "Skip"
+    return text returned of dlg
+  on error
+    return ""
+  end try
+end run
+APPLESCRIPT
+)"; then
+    return 2
+  fi
+  [[ -n "$password" ]] || return 1
+  printf '%s' "$password"
+}
+
+prompt_for_password() {
+  local input="$1"
+  local attempt="$2"
+  local base
+  base="$(basename "$input")"
+  case "$PROMPT_MODE" in
+    gui) prompt_password_gui "$base" "$attempt" ;;
+    tty) prompt_password_tty "$base" "$attempt" ;;
+    *) return 2 ;;
+  esac
+}
+
+offer_save_tty() {
+  local password="$1"
+  local answer name
+  [[ -r /dev/tty ]] || return 0
+  printf '  Save this password in Keychain for next time? [y/N] ' >/dev/tty
+  IFS= read -r answer </dev/tty || return 0
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) return 0 ;;
+  esac
+  printf '  Name for this password [extra]: ' >/dev/tty
+  IFS= read -r name </dev/tty || return 0
+  name="${name:-extra}"
+  save_password_name "$name" "$password"
+}
+
+offer_save_gui() {
+  local password="$1"
+  local name
+  if ! name="$(osascript 2>/dev/null <<'APPLESCRIPT'
+try
+  display dialog "Save this password in Keychain for next time?" with title "Unlock PDF" buttons {"Not Now", "Save"} default button "Save" cancel button "Not Now"
+  set dlg to display dialog "Name for this password:" with title "Unlock PDF" default answer "extra" buttons {"Cancel", "Save"} default button "Save" cancel button "Cancel"
+  return text returned of dlg
+on error
+  return ""
+end try
+APPLESCRIPT
+)"; then
+    return 0
+  fi
+  [[ -n "$name" ]] || return 0
+  save_password_name "$name" "$password"
+}
+
+offer_save_password() {
+  local password="$1"
+  already_offered "$password" && return 0
+  mark_offered "$password"
+  case "$PROMPT_MODE" in
+    gui) offer_save_gui "$password" ;;
+    tty) offer_save_tty "$password" ;;
+  esac
+}
+
 pdf_is_encrypted() {
   local file="$1"
   qpdf --requires-password "$file" >/dev/null 2>&1
@@ -73,16 +230,46 @@ try_decrypt() {
   [[ $rc -eq 0 || $rc -eq 3 ]]
 }
 
+apply_unlock() {
+  local input="$1"
+  local output="$2"
+  local password="$3"
+  local label="$4"
+  local tmp
+
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pdf-unlock.XXXXXX.pdf")"
+  if try_decrypt "$input" "$tmp" "$password"; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      rm -f "$tmp"
+      log "  would unlock: $(basename "$input") (password: ${label})"
+      UNLOCKED=$((UNLOCKED + 1))
+      return 0
+    fi
+
+    mkdir -p "$(dirname "$output")"
+    mv "$tmp" "$output"
+    log "  unlocked: $(basename "$input") (password: ${label})"
+    UNLOCKED=$((UNLOCKED + 1))
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+fail_locked() {
+  local input="$1"
+  local reason="$2"
+  log_err "  failed: $(basename "$input") (${reason})"
+  FAILED=$((FAILED + 1))
+  return 0
+}
+
 unlock_pdf() {
   local input="$1"
   local output="$2"
-  local accounts password
-
-  accounts="$(keychain_accounts || true)"
-  if [[ -z "$accounts" ]]; then
-    log_err "error: no passwords in Keychain. Run: pdf-password add"
-    return 1
-  fi
+  local accounts password account
+  local keychain_unreadable=0
+  local i attempt prompt_rc
 
   if ! pdf_is_encrypted "$input"; then
     log "  skip (not encrypted): $(basename "$input")"
@@ -90,32 +277,63 @@ unlock_pdf() {
     return 0
   fi
 
-  while IFS= read -r account; do
-    [[ -z "$account" ]] && continue
-    password="$(get_password "$account" || true)"
-    [[ -z "$password" ]] && continue
-
-    local tmp
-    tmp="$(mktemp "${TMPDIR:-/tmp}/pdf-unlock.XXXXXX.pdf")"
-    if try_decrypt "$input" "$tmp" "$password"; then
-      if [[ "$DRY_RUN" -eq 1 ]]; then
-        rm -f "$tmp"
-        log "  would unlock: $(basename "$input") (password: ${account})"
-        UNLOCKED=$((UNLOCKED + 1))
-        return 0
-      fi
-
-      mkdir -p "$(dirname "$output")"
-      mv "$tmp" "$output"
-      log "  unlocked: $(basename "$input") (password: ${account})"
-      UNLOCKED=$((UNLOCKED + 1))
+  for ((i = 0; i < SESSION_COUNT; i++)); do
+    password="${SESSION_PASSWORDS[$i]}"
+    if apply_unlock "$input" "$output" "$password" "entered"; then
       return 0
     fi
-    rm -f "$tmp"
-  done <<< "$accounts"
+  done
 
-  log_err "  failed: $(basename "$input") (no matching password)"
-  FAILED=$((FAILED + 1))
+  accounts="$(keychain_accounts || true)"
+  if [[ -n "$accounts" ]]; then
+    while IFS= read -r account; do
+      [[ -z "$account" ]] && continue
+      password="$(get_password "$account" || true)"
+      if [[ -z "$password" ]]; then
+        keychain_unreadable=$((keychain_unreadable + 1))
+        continue
+      fi
+      if apply_unlock "$input" "$output" "$password" "$account"; then
+        return 0
+      fi
+    done <<< "$accounts"
+  fi
+
+  if [[ "$keychain_unreadable" -gt 0 && "$KEYCHAIN_WARNED" -eq 0 ]]; then
+    log_err "warning: could not read a saved password from Keychain. Run: pdf-password trust"
+    KEYCHAIN_WARNED=1
+  fi
+
+  if [[ "$PROMPT_MODE" != "off" ]]; then
+    if [[ -n "$accounts" && "$keychain_unreadable" -eq 0 ]]; then
+      log_err "  no saved password matched $(basename "$input")"
+    fi
+    for attempt in 1 2 3; do
+      password="$(prompt_for_password "$input" "$attempt")" && prompt_rc=0 || prompt_rc=$?
+      if [[ "$prompt_rc" -eq 2 ]]; then
+        fail_locked "$input" "could not ask for a password"
+        return 1
+      fi
+      if [[ "$prompt_rc" -ne 0 || -z "$password" ]]; then
+        fail_locked "$input" "password prompt skipped"
+        return 1
+      fi
+      if apply_unlock "$input" "$output" "$password" "entered"; then
+        remember_session "$password"
+        offer_save_password "$password" || true
+        return 0
+      fi
+      log_err "  that password did not unlock $(basename "$input")"
+    done
+    fail_locked "$input" "password did not match"
+    return 1
+  fi
+
+  if [[ -z "$accounts" ]]; then
+    fail_locked "$input" "no saved password"
+  else
+    fail_locked "$input" "no matching saved password"
+  fi
   return 1
 }
 
@@ -216,8 +434,12 @@ process_path() {
 
 main() {
   local RECURSIVE=0 IN_PLACE=0 DRY_RUN=0 QUIET=0
+  local PROMPT_MODE="auto"
   local OUTPUT_DIR=""
   local UNLOCKED=0 SKIPPED=0 FAILED=0
+  local SESSION_COUNT=0 OFFERED_COUNT=0 KEYCHAIN_WARNED=0
+  local -a SESSION_PASSWORDS=()
+  local -a OFFERED_PASSWORDS=()
   local TARGETS=()
 
   while [[ $# -gt 0 ]]; do
@@ -227,11 +449,26 @@ main() {
       -o|--output)    OUTPUT_DIR="$2"; shift 2 ;;
       -n|--dry-run)   DRY_RUN=1; shift ;;
       -q|--quiet)     QUIET=1; shift ;;
+      --no-prompt)    PROMPT_MODE="off"; shift ;;
       -h|--help)      usage; exit 0 ;;
       -*)             log_err "error: unknown option: $1"; usage; exit 1 ;;
       *)              TARGETS+=("$1"); shift ;;
     esac
   done
+
+  if [[ "$PROMPT_MODE" == "auto" ]]; then
+    case "${PDF_UNLOCK_PROMPT:-}" in
+      gui) PROMPT_MODE="gui" ;;
+      off) PROMPT_MODE="off" ;;
+      *)
+        if [[ -r /dev/tty ]]; then
+          PROMPT_MODE="tty"
+        else
+          PROMPT_MODE="off"
+        fi
+        ;;
+    esac
+  fi
 
   if [[ ${#TARGETS[@]} -eq 0 ]]; then
     log_err "error: path required (folder or .pdf file)"

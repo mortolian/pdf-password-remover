@@ -34,7 +34,7 @@ is_pdf() {
 run_unlock() {
   local -a args=("$@")
   local output
-  if ! output="$("$PDF_UNLOCK" -q "${args[@]}" 2>&1)"; then
+  if ! output="$(PDF_UNLOCK_PROMPT=gui "$PDF_UNLOCK" -q "${args[@]}" 2>&1)"; then
     printf '%s\n' "$output" >&2
     return 1
   fi
@@ -84,7 +84,7 @@ main() {
   fi
 
   if [[ "$errors" -gt 0 ]]; then
-    osascript -e 'display alert "Unlock PDFs" message "Finished with some failures. Run pdf-password trust in Terminal, then check ~/Library/Logs/pdf-password-remover.log."' 2>/dev/null || true
+    osascript -e 'display alert "Unlock PDFs" message "Some files could not be unlocked. Enter the password when asked, or run pdf-password trust if Keychain access was denied. See ~/Library/Logs/pdf-password-remover.log."' 2>/dev/null || true
     exit 0
   fi
 

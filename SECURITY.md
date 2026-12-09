@@ -20,4 +20,6 @@ If you find a security issue, please open a [GitHub Security Advisory](https://g
 
 ## Threat model
 
-This tool is intended for **your own PDFs** where you know the password. It decrypts files locally using [qpdf](https://github.com/qpdf/qpdf). It does not upload files or passwords anywhere.
+This tool is intended for **your own PDFs** where you know the password. It decrypts files locally using [qpdf](https://github.com/qpdf/qpdf). It does not upload files or passwords anywhere, and it does not guess or brute-force passwords.
+
+If a saved Keychain password does not unlock a file, the tool can ask you to type the password. That value stays in memory for the rest of the run unless you choose to save it to Keychain.

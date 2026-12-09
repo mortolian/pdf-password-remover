@@ -13,6 +13,7 @@ Passwords are stored in the **macOS Keychain** — encrypted by the system, neve
 - Unlock all PDFs in a folder in one run
 - **Recursive** or **current-folder-only** mode
 - Try **multiple passwords** from Keychain (useful when files use different passwords)
+- If none of those match, **ask for the password** (Terminal prompt, or a dialog from Finder) and optionally save it to Keychain
 - Finder **Quick Action**: right-click a folder → Unlock PDFs
 - Safe defaults: writes `*-unlocked.pdf` copies; optional in-place replace with backup
 
@@ -82,6 +83,18 @@ pdf-unlock --in-place ~/Documents/invoices
 pdf-unlock -n -r ~/Documents/invoices
 ```
 
+### If the saved password does not match
+
+`pdf-unlock` asks you to type the password. From Finder, a dialog asks instead. You get three tries per file. Leave the prompt empty to skip that file.
+
+If the password works, the rest of that run reuses it, and you can save it in Keychain under a name you choose (default: `extra`). The tool does not guess passwords.
+
+Scripts and cron jobs should pass `--no-prompt` so they fail instead of waiting for input:
+
+```bash
+pdf-unlock --no-prompt -r -q ~/Inbox/PDFs
+```
+
 ### Use in Finder
 
 After `./install.sh`, one Finder service is installed: **Unlock PDF**
@@ -145,7 +158,7 @@ Use `pdf-unlock` in shell scripts, cron, or [launchd](https://developer.apple.co
 ```bash
 #!/bin/zsh
 export PATH="$HOME/.local/bin:$PATH"
-pdf-unlock -r -q /Users/you/Inbox/PDFs
+pdf-unlock --no-prompt -r -q /Users/you/Inbox/PDFs
 ```
 
 `-q` prints only errors and the summary.
