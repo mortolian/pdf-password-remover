@@ -14,7 +14,7 @@ Passwords are stored in the **macOS Keychain** — encrypted by the system, neve
 - **Recursive** or **current-folder-only** mode
 - Try **multiple passwords** from Keychain (useful when files use different passwords)
 - If none of those match, **ask for the password** (Terminal prompt, or a dialog from Finder) and optionally save it to Keychain
-- Finder **Quick Action**: right-click a folder → Unlock PDFs
+- Finder service **Unlock PDF**: right-click a PDF or folder → Services → Unlock PDF
 - Safe defaults: writes `*-unlocked.pdf` copies; optional in-place replace with backup
 
 ## Requirements
@@ -34,8 +34,9 @@ chmod +x install.sh
 The installer will:
 
 1. Install `qpdf` via Homebrew (if needed)
-2. Install `pdf-unlock`, `pdf-password`, and `pdf-unlock-finder` to `~/.local/bin`
-3. Copy the **Unlock PDFs** Quick Action to `~/Library/Services`
+2. Install CLI tools to `~/.local/bin`: `pdf-unlock`, `pdf-password`, `pdf-unlock-finder`, `pdf-unlock-service`
+3. Copy the **Unlock PDF** Finder service (`UnlockPDF.workflow`) to `~/Library/Services`
+4. Remove any legacy Quick Actions from earlier installs
 
 If `~/.local/bin` is not on your `PATH`, add to `~/.zshrc`:
 
@@ -43,7 +44,7 @@ If `~/.local/bin` is not on your `PATH`, add to `~/.zshrc`:
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Enable the Quick Action: **System Settings → Privacy & Security → Extensions → Finder** (if prompted).
+Enable the service if needed: **System Settings → Privacy & Security → Extensions → Finder** (if prompted).
 
 ## Quick start
 
@@ -53,9 +54,11 @@ Enable the Quick Action: **System Settings → Privacy & Security → Extensions
 pdf-password add          # name: default
 pdf-password add work     # optional second password
 pdf-password list         # shows names only, never the passwords
+pdf-password trust        # allow Finder/Automator to read Keychain entries
+pdf-password test         # verify Keychain access works
 ```
 
-macOS may prompt once to allow Terminal (or the Quick Action) to access the Keychain.
+macOS may prompt once to allow Terminal (or the Finder service) to access the Keychain.
 
 ### 2. Unlock PDFs
 
@@ -75,6 +78,12 @@ pdf-unlock -r ~/Documents/invoices
 
 ```bash
 pdf-unlock --in-place ~/Documents/invoices
+```
+
+**Write unlocked files to another folder:**
+
+```bash
+pdf-unlock --output ~/Desktop/unlocked ~/Documents/invoices
 ```
 
 **Dry run** (see what would happen):
@@ -105,6 +114,8 @@ After `./install.sh`, one Finder service is installed: **Unlock PDF**
 
 Look under **Services** (hold **⌥ Option** while right-clicking if needed).
 
+When you select a **folder**, a dialog asks whether to process that folder only or include subfolders.
+
 ### If the menu item is missing (macOS 26 Tahoe)
 
 **System Settings → Keyboard → Keyboard Shortcuts → Services → Files and Folders**
@@ -121,6 +132,7 @@ Run these in Terminal:
 
 ```bash
 pdf-password trust
+pdf-password test
 ./install.sh
 ```
 
@@ -151,6 +163,36 @@ Keychain service name: `pdf-password-remover`. Account name is the label you cho
 
 Non-encrypted PDFs are skipped. Files already named `*-unlocked.pdf` are ignored.
 
+## CLI reference
+
+### `pdf-unlock`
+
+```text
+pdf-unlock [options] <path> [<path>...]
+
+  -r, --recursive     Process subfolders recursively
+  -i, --in-place      Replace original files (creates .bak backup first)
+  -o, --output DIR    Write unlocked PDFs to DIR
+  -n, --dry-run       Show what would be processed without changing files
+  -q, --quiet         Only print errors and summary
+      --no-prompt     Never ask for a password (for scripts)
+  -h, --help          Show help
+```
+
+Each path can be a folder or a single `.pdf` file.
+
+### `pdf-password`
+
+```text
+pdf-password add [name]   Store a password (default name: default)
+pdf-password list         List stored password names
+pdf-password remove <name>
+pdf-password trust        Allow Finder/Automator Keychain access
+pdf-password test         Verify Keychain access works
+```
+
+`pdf-unlock-finder` and `pdf-unlock-service` are used by the Finder service; you normally do not run them yourself.
+
 ## Automation
 
 Use `pdf-unlock` in shell scripts, cron, or [launchd](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BFAutomationConcepts/Articles/BFDispatchQueues.html) jobs:
@@ -169,7 +211,7 @@ pdf-unlock --no-prompt -r -q /Users/you/Inbox/PDFs
 ./uninstall.sh
 ```
 
-Removes CLI tools and the Quick Action. Keychain entries remain until you remove them:
+Removes CLI tools and the Finder service (including legacy Quick Action names). Keychain entries remain until you remove them:
 
 ```bash
 pdf-password remove default
@@ -180,19 +222,24 @@ pdf-password remove default
 ```
 pdf-password-remover/
 ├── assets/
-│   └── banner.png           # README banner image
+│   └── banner.png              # README banner image
 ├── bin/
-│   ├── pdf-unlock           # Main batch unlock CLI
-│   ├── pdf-password         # Keychain password management
-│   └── pdf-unlock-finder    # Finder Quick Action helper
+│   ├── pdf-unlock              # Main batch unlock CLI
+│   ├── pdf-password            # Keychain password management
+│   ├── pdf-unlock-finder       # Finder helper (dialogs / folder mode)
+│   ├── pdf-unlock-service      # Finder service entry wrapper + logging
+│   └── lib/
+│       └── keychain.sh         # Shared Keychain helpers
 ├── quick-action/
-│   └── Unlock PDFs.workflow # macOS Quick Action bundle
+│   └── UnlockPDF.workflow      # Finder service (menu: Unlock PDF)
 ├── install.sh
 ├── uninstall.sh
 ├── README.md
 ├── SECURITY.md
 └── LICENSE
 ```
+
+Legacy workflow folders may still exist under `quick-action/` for older installs; `./install.sh` removes them from `~/Library/Services` and installs only `UnlockPDF.workflow`.
 
 ## Security
 
